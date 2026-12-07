@@ -6,9 +6,10 @@ them under `Rechnungen/year/month/`.
 ## Example
 
 ```
-Mail attachment                 Filed as
-scan_0042.pdf               ->  Rechnungen/2026/12/2026-12-03_Acme.pdf
-photo.pdf (date unreadable) ->  Rechnungen/_pruefen/ohne-datum_Acme.pdf
+Mail attachment                      Filed as
+scan_0042.pdf  (scanned)         ->  Rechnungen/2026/12/2026-12-03_Acme.pdf
+photo.pdf      (phone photo)     ->  Rechnungen/2026/11/2026-11-18_Globex.pdf
+draft.pdf      (no date on it)   ->  Rechnungen/_pruefen/ohne-datum_Initech.pdf
 ```
 
 Folder names are German: `Rechnungen` = invoices, `_pruefen` = to review, `ohne-datum` = no date.
