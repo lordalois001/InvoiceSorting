@@ -3,12 +3,14 @@
 import contextlib
 import datetime as dt
 import io
+import shutil
 import subprocess
 import tempfile
 import unittest
 from email.message import EmailMessage
 from pathlib import Path
 
+from PIL import Image
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
@@ -36,6 +38,16 @@ def image_pdf(*lines):
         return buf.getvalue()
 
 
+def photo(lines, fmt="JPEG", rotate=0):
+    """A page as a JPG or PNG image, optionally turned sideways."""
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "a.pdf").write_bytes(pdf(*lines))
+        subprocess.run(["pdftoppm", "-r", "200", "-png", "-singlefile", f"{d}/a.pdf", f"{d}/a"], check=True)
+        buf = io.BytesIO()
+        Image.open(f"{d}/a.png").convert("RGB").rotate(rotate, expand=True).save(buf, fmt)
+        return buf.getvalue()
+
+
 def mail(sender, subject, attachment=None, body="Hallo", headers=()):
     m = EmailMessage()
     m["From"], m["Subject"], m["Date"] = sender, subject, "Mon, 16 Mar 2026 10:00:00 +0100"
@@ -43,7 +55,9 @@ def mail(sender, subject, attachment=None, body="Hallo", headers=()):
         m[key] = value
     m.set_content(body)
     if attachment:
-        m.add_attachment(attachment, maintype="application", subtype="pdf", filename="../../x.pdf")
+        maintype, subtype, ext = ("application", "pdf", "pdf") if attachment.startswith(b"%PDF") \
+            else ("image", s.image_type(attachment), s.image_type(attachment))
+        m.add_attachment(attachment, maintype=maintype, subtype=subtype, filename=f"../../x.{ext}")
     return m.as_bytes()
 
 
@@ -59,8 +73,9 @@ class SorterTest(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.store = s.Store(self.root)
 
-    def files(self):
-        return sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*.pdf"))
+    def files(self, *extensions):
+        return sorted(str(p.relative_to(self.root)) for ext in extensions or ["pdf"]
+                      for p in self.root.rglob(f"*.{ext}"))
 
     def test_invoice_filed_by_invoice_date(self):
         s.process_mail(mail(SENDER, "Ihre Rechnung", pdf(*INVOICE)), self.store)
@@ -167,6 +182,44 @@ class SorterTest(unittest.TestCase):
         for form in ("OG", "GesmbH", "Ges.m.b.H.", "e.U.", "FlexCo", "KG"):
             text = f"Alpen Handel {form}\nUID: ATU12345678\n\n\n\nKunde Beispiel OG\nGasse 1"
             self.assertEqual(s.find_company(text), ("Alpen-Handel", True), form)
+
+    def test_jpg_and_png_are_filed_with_their_own_extension(self):
+        for fmt, number in (("JPEG", "R001"), ("PNG", "R002")):
+            lines = [l.replace("R001", number) for l in INVOICE]
+            s.process_mail(mail(SENDER, "Hi", photo(lines, fmt)), self.store)
+        self.assertEqual(self.files("jpg", "png"), ["2026/02/2026-02-28_Hetzner-Online.jpg",
+                                                    "2026/02/2026-02-28_Hetzner-Online.png"])
+
+    def test_sideways_photo_is_read(self):
+        s.process_mail(mail(SENDER, "Hi", photo(INVOICE, rotate=90)), self.store)
+        self.assertEqual(self.files("jpg"), ["2026/02/2026-02-28_Hetzner-Online.jpg"])
+
+    def test_logo_and_unrelated_photo_are_not_filed(self):
+        logo = b"\x89PNG\r\n\x1a\n" + b"0" * 500
+        for data in (logo, photo(["Holiday greetings from the beach"])):
+            s.process_mail(mail(SENDER, "Hi", data), self.store)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_double_space_from_ocr_does_not_cut_the_name(self):
+        text = "Muster Alpenblick  Technik GesmbH\nUID: ATU00000000"
+        self.assertEqual(s.find_company(text), ("Muster-Alpenblick-Technik", True))
+
+    def test_file_date_is_the_invoice_date(self):
+        s.process_mail(mail(SENDER, "Rechnung", pdf(*INVOICE)), self.store)
+        stamp = (self.root / self.files()[0]).stat().st_mtime
+        self.assertEqual(dt.date.fromtimestamp(stamp), dt.date(2026, 2, 28))
+
+    @unittest.skipUnless(shutil.which("sips"), "needs macOS sips to create a HEIC file")
+    def test_heic_is_read_and_filed_unchanged(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.jpg").write_bytes(photo(INVOICE))
+            subprocess.run(["sips", "-s", "format", "heic", f"{d}/a.jpg", "--out", f"{d}/a.heic"],
+                           check=True, capture_output=True)
+            data = (Path(d) / "a.heic").read_bytes()
+        self.assertEqual(s.image_type(data), "heic")
+        s.process_mail(mail(SENDER, "Hi", data), self.store)
+        self.assertEqual(self.files("heic"), ["2026/02/2026-02-28_Hetzner-Online.heic"])
+        self.assertEqual((self.root / self.files("heic")[0]).read_bytes(), data)
 
     def test_dates(self):
         day = dt.date(2026, 3, 14)

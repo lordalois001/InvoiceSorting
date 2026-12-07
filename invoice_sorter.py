@@ -13,6 +13,7 @@ import fcntl
 import hashlib
 import imaplib
 import json
+import os
 import re
 import shutil
 import ssl
@@ -161,7 +162,8 @@ def find_company(text, config=None):
         if RECIPIENT_MARK.search(line):
             skip = 2
         recipient, skip = skip > 0, max(0, skip - 1)
-        for column in re.split(r"\s{3,}|[|•·]", line):
+        # OCR often puts two spaces between words; three or more separate columns
+        for column in re.split(r"\s{3,}|[|•·]", re.sub(r"(?<=\S)  (?=\S)", " ", line)):
             m = COMPANY.search(column)
             if not m or recipient:
                 continue
@@ -216,6 +218,54 @@ def pdf_ocr(data):
                          for page in sorted(Path(folder).glob("page*.png")))
 
 
+# first bytes of the supported image formats
+IMAGE_TYPES = {b"\xff\xd8\xff": "jpg", b"\x89PNG\r\n\x1a\n": "png"}
+MIN_IMAGE_BYTES = 15_000  # smaller images are logos and signature icons
+
+
+HEIC_BRANDS = {b"heic", b"heix", b"heim", b"heis", b"hevc", b"mif1"}  # iPhone photos
+
+
+def image_type(data):
+    if data[4:8] == b"ftyp" and data[8:12] in HEIC_BRANDS:
+        return "heic"
+    return next((ext for magic, ext in IMAGE_TYPES.items() if data.startswith(magic)), None)
+
+
+def heic_to_jpg(data):
+    """tesseract cannot read HEIC: convert a temporary copy (the original is what gets filed)."""
+    with tempfile.TemporaryDirectory() as folder:
+        source, target = Path(folder) / "in.heic", Path(folder) / "out.jpg"
+        source.write_bytes(data)
+        if shutil.which("sips"):  # built into macOS
+            _tool(["sips", "-s", "format", "jpeg", str(source), "--out", str(target)], 60)
+        elif shutil.which("heif-convert"):
+            _tool(["heif-convert", str(source), str(target)], 60)
+        return target.read_bytes() if target.exists() else b""
+
+
+def image_ocr(data, ext, psm):
+    with tempfile.NamedTemporaryFile(suffix=f".{ext}") as tmp:
+        tmp.write(data)
+        tmp.flush()
+        return _tool(["tesseract", tmp.name, "stdout", "-l", "deu+eng", "--psm", str(psm),
+                      "-c", "preserve_interword_spaces=1"], 120)
+
+
+def read_image(data, ext, config=None):
+    """OCR a photo; if that is not enough, retry with orientation detection (rotated photos)."""
+    if ext == "heic":
+        data, ext = heic_to_jpg(data), "jpg"
+        if not data:
+            return analyze("", config)
+    best = analyze(image_ocr(data, ext, 4), config)
+    if _quality(best) < (2, 2):
+        turned = analyze(image_ocr(data, ext, 1), config)
+        if not best["text"].strip() or _quality(turned) > _quality(best):
+            best = turned
+    return best
+
+
 def analyze(text, config=None):
     date = find_invoice_date(text)
     if date and not 2000 <= date.year <= dt.date.today().year + 1:
@@ -244,6 +294,15 @@ def read_pdf(data, config=None):
 
 # ---------------------------------------------------------------- Filing
 
+def set_file_date(path, date):
+    """Date the file like the invoice, so file managers can sort by date too.
+
+    macOS also moves the creation date back when the modification date is set earlier.
+    """
+    stamp = dt.datetime.combine(date, dt.time(12)).timestamp()
+    os.utime(path, (stamp, stamp))
+
+
 class Store:
     def __init__(self, root, dry_run=False):
         self.root = Path(root)
@@ -253,24 +312,26 @@ class Store:
         if self.state_file.exists():
             self.state = json.loads(self.state_file.read_text())
 
-    def save_pdf(self, data, date, company, sure):
+    def save(self, data, date, company, sure, ext="pdf"):
         """Target path, or None for a duplicate. Never overwrites."""
         digest = hashlib.sha256(data).hexdigest()
         if digest in self.state["hashes"]:
             return None
         folder = self.root / f"{date:%Y}" / f"{date:%m}" if sure else self.root / "_pruefen"
         stem = f"{date:%Y-%m-%d}_{company}" if date else f"ohne-datum_{company}"
-        target, n = folder / f"{stem}.pdf", 1
+        target, n = folder / f"{stem}.{ext}", 1
         while target.exists():
             if hashlib.sha256(target.read_bytes()).hexdigest() == digest:
                 self.state["hashes"][digest] = str(target.relative_to(self.root))
                 return None
             n += 1
-            target = folder / f"{stem}_{n}.pdf"
+            target = folder / f"{stem}_{n}.{ext}"
         if not self.dry_run:
             folder.mkdir(parents=True, exist_ok=True)
             with open(target, "xb") as f:
                 f.write(data)
+            if date:
+                set_file_date(target, date)
         self.state["hashes"][digest] = str(target.relative_to(self.root))
         return target
 
@@ -353,7 +414,7 @@ def process_mail(raw, store, config=None, folder="INBOX"):
         received = "?"
     about = f"{received} · {_plain(parseaddr(str(msg.get('From', '')))[1])} · {_plain(subject)}"
 
-    messages, pdfs, body = [], [], []
+    messages, pdfs, images, body = [], [], [], []
     for part in msg.walk():
         if part.is_multipart():
             continue
@@ -361,6 +422,9 @@ def process_mail(raw, store, config=None, folder="INBOX"):
         name = (part.get_filename() or "").lower()
         if data.startswith(b"%PDF") or (name.endswith(".pdf") and data):
             pdfs.append(data)
+        elif image_type(data):
+            if len(data) >= MIN_IMAGE_BYTES:
+                images.append((data, image_type(data)))
         elif part.get_content_maintype() == "text" and not name:
             charset = part.get_content_charset()
             body.append(data.decode(charset if charset and _known(charset) else "utf-8", "replace"))
@@ -370,18 +434,21 @@ def process_mail(raw, store, config=None, folder="INBOX"):
     spam, why = check_spam(msg, text_body, folder, (config or {}).get("vertraute_absender", ()))
     if spam == "spam":
         # attachments are neither opened nor saved, the mail stays in the mailbox
-        if pdfs or about_invoice:
+        if pdfs or images or about_invoice:
             store.note(f"SPAM, not saved · {about} · {', '.join(why)}")
             messages.append(f"SPAM    {_plain(subject)} ({', '.join(why)})")
         return messages
 
-    for data in pdfs:
-        result = read_pdf(data, config)
+    filed = False  # did any attachment turn out to be an invoice?
+    for data, ext in [(d, "pdf") for d in pdfs] + images:
+        result = read_pdf(data, config) if ext == "pdf" else read_image(data, ext, config)
+        kind = "PDF" if ext == "pdf" else "image"
         reasons = [f"possible spam: {', '.join(why)}"] if spam == "suspect" else []
-        if not result["text"].strip():
-            reasons.append("PDF not readable (protected or broken)")
-        elif result["verdict"] == "no":
-            messages.append(f"ignored: PDF not recognised as an invoice: {_plain(subject) or '(no subject)'}")
+        unreadable = not result["text"].strip()
+        if unreadable and (ext == "pdf" or about_invoice):
+            reasons.append(f"{kind} not readable")
+        elif unreadable or result["verdict"] == "no":
+            messages.append(f"ignored: {kind} not recognised as an invoice: {_plain(subject) or '(no subject)'}")
             continue
         elif result["verdict"] == "unsure":
             reasons.append("not clearly an invoice")
@@ -390,7 +457,8 @@ def process_mail(raw, store, config=None, folder="INBOX"):
         if not result["sure"]:
             reasons.append("company name uncertain")
 
-        target = store.save_pdf(data, result["date"], result["company"], not reasons)
+        filed = True
+        target = store.save(data, result["date"], result["company"], not reasons, ext)
         if target is None:
             messages.append(f"duplicate skipped: {_plain(subject)}")
             continue
@@ -401,11 +469,11 @@ def process_mail(raw, store, config=None, folder="INBOX"):
         else:
             messages.append(f"OK      {rel}")
 
-    if not pdfs and about_invoice:
+    if not pdfs and not filed and about_invoice:
         store.note(f"no PDF · {about}")
         messages.append(f"REVIEW  no PDF: {_plain(subject)}")
     if not pdfs and not messages:
-        messages.append(f"ignored: no PDF attached: {_plain(subject) or '(no subject)'}")
+        messages.append(f"ignored: no PDF or image attached: {_plain(subject) or '(no subject)'}")
     return messages
 
 
