@@ -55,7 +55,7 @@ python3 -m unittest -v
 
 ## Grenzen
 Erkennung, Firmenname und Spam-Check sind Heuristiken für deutsch- und englischsprachige
-Rechnungen und bisher nur mit Musterrechnungen erprobt. Bitte Ergebnisse kontrollieren.
+Rechnungen und garantieren keinen Spamschutz. Bitte Ergebnisse kontrollieren.
 
 ## Lizenz
 MIT, siehe [LICENSE](LICENSE).
