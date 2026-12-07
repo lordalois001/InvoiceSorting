@@ -1,0 +1,18 @@
+# Zugangsdaten und persönliche Einstellungen
+.env
+firmen.json
+
+# Rechnungen und Testdokumente
+Rechnungen/
+Testdaten/
+*.pdf
+
+# Lokales
+.lock
+.DS_Store
+__pycache__/
+.obsidian/
+
+# Interne Notizen, nur lokal
+vault/
+CLAUDE.md

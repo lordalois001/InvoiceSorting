@@ -1,0 +1,5 @@
+{
+  "vertraute_absender": ["du@example.com"],
+  "eigene_namen": ["Deine Firma"],
+  "aliase": { "example.com": "Beispielfirma" }
+}
