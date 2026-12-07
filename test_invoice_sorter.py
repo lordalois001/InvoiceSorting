@@ -1,4 +1,4 @@
-"""Tests mit erfundenen Mails und PDFs. Start: python3 -m unittest -v (braucht reportlab)."""
+"""Tests with made-up mails and PDFs. Run: python3 -m unittest -v (needs reportlab)."""
 
 import contextlib
 import datetime as dt
@@ -25,7 +25,7 @@ def pdf(*lines):
 
 
 def image_pdf(*lines):
-    """PDF, deren Text nur als Bild vorliegt (wie ein Scan)."""
+    """PDF whose text only exists as an image (like a scan)."""
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "a.pdf").write_bytes(pdf(*lines))
         subprocess.run(["pdftoppm", "-r", "200", "-png", "-singlefile", f"{d}/a.pdf", f"{d}/a"], check=True)
@@ -89,7 +89,7 @@ class SorterTest(unittest.TestCase):
 
     def test_without_pdf_listed(self):
         s.process_mail(mail(SENDER, "Ihre Rechnung ist online"), self.store)
-        self.assertIn("ohne PDF", (self.root / "_pruefen/liste.md").read_text())
+        self.assertIn("no PDF", (self.root / "_pruefen/liste.md").read_text())
 
     def test_advert_mentioning_invoice_not_listed(self):
         s.process_mail(mail(SENDER, "Sale", body="Jetzt Kauf auf Rechnung!"), self.store)
@@ -192,7 +192,7 @@ class SorterTest(unittest.TestCase):
 
         with contextlib.redirect_stdout(io.StringIO()):
             s.run(Fake(), self.store, ["INBOX"], None, {})
-            s.run(Fake(), self.store, ["INBOX"], None, {})  # zweiter Lauf: nichts neu
+            s.run(Fake(), self.store, ["INBOX"], None, {})  # second run: nothing new
         self.assertEqual(calls[:3], [("select", True), ("SEARCH", "ALL"), ("FETCH", "(BODY.PEEK[])")])
         self.assertEqual(sum(c[0] == "FETCH" for c in calls), 1)
         self.assertEqual(len(self.files()), 1)

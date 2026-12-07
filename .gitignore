@@ -1,18 +1,18 @@
-# Zugangsdaten und persönliche Einstellungen
+# credentials and personal settings
 .env
 firmen.json
 
-# Rechnungen und Testdokumente
+# invoices and test documents
 Rechnungen/
 Testdaten/
 *.pdf
 
-# Lokales
+# local files
 .lock
 .DS_Store
 __pycache__/
 .obsidian/
 
-# Interne Notizen, nur lokal
+# internal notes, local only
 vault/
 CLAUDE.md

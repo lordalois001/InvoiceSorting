@@ -1,5 +1,5 @@
 #!/bin/sh
-# Hintergrunddienst ein- oder ausschalten:  sh autostart.sh an | aus
+# Turn the background service on or off:  sh autostart.sh on | off
 set -eu
 LABEL=de.invoicesorting.agent
 DIR=$(cd "$(dirname "$0")" && pwd)
@@ -7,11 +7,10 @@ PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$HOME/Library/Logs/InvoiceSorting.log"
 DOMAIN="gui/$(id -u)"
 
-launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
 case "${1:-}" in
-  aus) rm -f "$PLIST"; echo "Autostart aus."; exit 0 ;;
-  an) ;;
-  *) echo "Aufruf: sh autostart.sh an | aus"; exit 1 ;;
+  off) launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; rm -f "$PLIST"; echo "Autostart off."; exit 0 ;;
+  on) launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true ;;
+  *) echo "Usage: sh autostart.sh on | off"; exit 1 ;;
 esac
 
 PYTHON=$(command -v python3)
@@ -35,4 +34,4 @@ cat > "$PLIST" <<PLIST_END
 </dict></plist>
 PLIST_END
 launchctl bootstrap "$DOMAIN" "$PLIST"
-echo "Autostart an: neue Mails werden sofort verarbeitet. Protokoll: $LOG"
+echo "Autostart on: new mails are processed immediately. Log: $LOG"

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Rechnungen aus einem IMAP-Postfach holen und nach Jahr/Monat ablegen.
+"""Fetch invoices from an IMAP mailbox and file them by year and month.
 
-Das Postfach wird nur gelesen. Mail- und PDF-Inhalte werden ausschließlich als Daten behandelt.
-Datum und Firma kommen nur aus der PDF; die Mail dient dem Spam-Check.
-Braucht die Standardbibliothek, `pdftotext`/`pdftoppm` (poppler) und `tesseract` (OCR).
+The mailbox is only read. Mail and PDF contents are treated purely as data.
+Date and company come from the PDF only; the mail is used for the spam check.
+Needs the standard library, `pdftotext`/`pdftoppm` (poppler) and `tesseract` (OCR).
 """
 
 import argparse
@@ -38,7 +38,7 @@ _MONTH = "|".join(sorted(MONTHS, key=len, reverse=True))
 DATE = (rf"(\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}[./]\d{{1,2}}[./]\d{{2,4}}|"
         rf"\d{{1,2}}\.?\s+(?:{_MONTH})\.?\s+\d{{4}}|(?:{_MONTH})\.?\s+\d{{1,2}},?\s+\d{{4}})")
 
-# Reihenfolge = Priorität
+# order = priority
 DATE_LABELS = [
     r"rechnungs-?\s?datum", r"invoice\s+date", r"date\s+of\s+issue", r"belegdatum",
     r"ausstellungsdatum", r"(?<![a-zäöü-])datum", r"(?<![a-z] )(?<![a-z-])date",
@@ -50,7 +50,7 @@ NUMBER_LABEL = re.compile(
     r"receipt\s*(number|#)|rechnungsdatum|invoice\s+date", re.I)
 AMOUNT = re.compile(
     r"(€|\bEUR\b|\$|\bUSD\b|\bCHF\b|£)\s?\d[\d.,' ]*|\d[\d.,']*[.,]\d{2}\s?(€|EUR\b|USD\b|CHF\b|£)")
-# Überschriften von Dokumenten, die keine Rechnung sind
+# headings of documents that are not invoices
 NOT_INVOICE = re.compile(
     r"^\s*(angebot|kostenvoranschlag|mahnung|zahlungserinnerung|auftragsbestätigung|"
     r"bestellbestätigung|lieferschein|quotation|quote|payment reminder|order confirmation|"
@@ -60,17 +60,17 @@ LEGAL_FORM = (r"(?:GmbH\s*&\s*Co\.?\s*KG|GmbH|Ges\.?\s?m\.?\s?b\.?\s?H\.?|mbH|Fl
               r"e\.\s?U\.|e\.\s?K\.|e\.\s?V\.|Ltd\.?|Limited|Inc\.?|LLC|B\.V\.|S\.à\s?r\.l\.|SARL|S\.A\.)")
 COMPANY = re.compile(rf"([A-ZÄÖÜ0-9][\wÄÖÜäöüß&.+'-]*(?:[ ][\wÄÖÜäöüß&.+'-]+){{0,4}}?),?[ ]+{LEGAL_FORM}(?![\w])")
 
-# Im Mailtext reicht das bloße Wort nicht ("Kauf auf Rechnung" in Werbung)
+# in the mail body the bare word is not enough (adverts say "Kauf auf Rechnung")
 BODY_HINT = re.compile(r"(ihre|deine)\s+(\w+\s+)?(rechnung|quittung)\b|your\s+(\w+\s+)?(invoice|receipt)\b", re.I)
 
 FREEMAIL = {"gmx", "web", "gmail", "googlemail", "outlook", "hotmail", "yahoo", "icloud",
             "t-online", "freenet", "aol", "live", "me", "proton", "protonmail", "posteo"}
 
 
-# ---------------------------------------------------------------- Auswertung
+# ---------------------------------------------------------------- Analysis
 
 def parse_date(raw):
-    """Datum aus Text. Gibt None zurück, wenn ungültig oder mehrdeutig."""
+    """Parse a date. Returns None if invalid or ambiguous."""
     s = raw.strip().lower()
     try:
         if m := re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", s):
@@ -80,7 +80,7 @@ def parse_date(raw):
             year += 2000 if year < 100 else 0
             if m[2] == "/":
                 if a <= 12 and b <= 12 and a != b:
-                    return None  # 03/04/2026: Tag/Monat oder Monat/Tag?
+                    return None  # 03/04/2026: day/month or month/day?
                 if b > 12:
                     a, b = b, a
             return dt.date(year, b, a)
@@ -95,7 +95,7 @@ def parse_date(raw):
 
 def find_invoice_date(text):
     for label in DATE_LABELS:
-        # direkt dahinter oder (bei Tabellen) in der nächsten Zeile
+        # right after the label or (in tables) on the next line
         m = re.search(rf"{label}[ \t]*:?[ \t]*{DATE}", text, re.I) \
             or re.search(rf"{label}[ \t]*:?[^\n]*\n[ \t]*{DATE}", text, re.I)
         if m:
@@ -104,18 +104,18 @@ def find_invoice_date(text):
 
 
 def classify(text):
-    """'ja', 'unsicher' oder 'nein'."""
+    """'yes', 'unsure' or 'no'."""
     word = bool(INVOICE_WORD.search(text))
     number = bool(NUMBER_LABEL.search(text))
     amount = bool(AMOUNT.search(text))
     head = "\n".join([l for l in text.splitlines() if l.strip()][:15])
     if NOT_INVOICE.search(head):
-        return "unsicher" if number else "nein"
+        return "unsure" if number else "no"
     if word and number and amount:
-        return "ja"
+        return "yes"
     if word and (number or amount):
-        return "unsicher"
-    return "nein"
+        return "unsure"
+    return "no"
 
 
 def clean_name(name):
@@ -130,17 +130,17 @@ def _flat(s):
     return re.sub(r"[^a-z0-9]", "", s)
 
 
-# Angaben, die typischerweise beim Aussteller stehen (Fußzeile)
+# details that usually appear next to the issuer (footer)
 ISSUER_MARK = re.compile(r"\bHR[AB]\b|Amtsgericht|Geschäftsführ|USt\.?-?\s?Id|Steuer-?\s?(nummer|nr)|"
                          r"\bUID\b|\bATU\d|\bFN\s?\d|Firmenbuch|\bIBAN\b|VAT\s*(ID|No|Reg)|Registered", re.I)
-# Zeile mit diesem Label: sie und die folgende gehören zum Empfänger
+# a line with this label and the one after it belong to the recipient
 RECIPIENT_MARK = re.compile(r"^\s*(rechnung\s+an|rechnungsempfänger|rechnungsadresse|empfänger|"
                             r"kunde\s*:|an\s*:|bill(ed)?\s+to|sold\s+to|ship\s+to)", re.I)
 DOMAIN = re.compile(r"(?:www\.|[\w.+-]+@)((?:[a-z0-9-]+\.)+[a-z]{2,})", re.I)
 
 
 def find_company(text, config=None):
-    """(Firmenname, sicher?) ausschließlich aus dem PDF-Text."""
+    """(company name, certain?) taken from the PDF text only."""
     config = config or {}
     for needle, name in config.get("aliase", {}).items():
         if needle.lower() in text.lower():
@@ -152,7 +152,7 @@ def find_company(text, config=None):
         if parts[-2] not in FREEMAIL and parts[-2] not in domains:
             domains.append(parts[-2])
 
-    lines = text.splitlines()  # Leerzeilen behalten, sie trennen Aussteller und Empfänger
+    lines = text.splitlines()  # keep blank lines, they separate issuer and recipient
     top = [i for i, line in enumerate(lines) if line.strip()][:3]
     scores, skip = {}, 0
     for i, line in enumerate(lines):
@@ -185,7 +185,7 @@ def find_company(text, config=None):
         return ranked[0], sure
     if domains:
         return clean_name(domains[0].capitalize()), len(domains) == 1
-    return "Unbekannt", False
+    return "Unknown", False
 
 
 def _tool(args, timeout):
@@ -197,7 +197,7 @@ def _tool(args, timeout):
 
 
 def pdf_text(data):
-    """Eingebetteter Text der PDF."""
+    """Text embedded in the PDF."""
     with tempfile.NamedTemporaryFile(suffix=".pdf") as tmp:
         tmp.write(data)
         tmp.flush()
@@ -205,7 +205,7 @@ def pdf_text(data):
 
 
 def pdf_ocr(data):
-    """Texterkennung auf den gerenderten Seiten, für Text, der als Bild vorliegt."""
+    """OCR on the rendered pages, for text that only exists as an image."""
     with tempfile.TemporaryDirectory() as folder:
         source = Path(folder) / "in.pdf"
         source.write_bytes(data)
@@ -225,12 +225,12 @@ def analyze(text, config=None):
 
 
 def _quality(result):
-    return ({"ja": 2, "unsicher": 1, "nein": 0}[result["verdict"]],
+    return ({"yes": 2, "unsure": 1, "no": 0}[result["verdict"]],
             bool(result["date"]) + result["sure"])
 
 
 def read_pdf(data, config=None):
-    """Erst der eingebettete Text; reicht der nicht für alle Angaben, zusätzlich OCR."""
+    """Embedded text first; run OCR too if that does not yield every detail."""
     text = pdf_text(data)
     best = analyze(text, config)
     if _quality(best) < (2, 2):
@@ -242,7 +242,7 @@ def read_pdf(data, config=None):
     return best
 
 
-# ---------------------------------------------------------------- Ablage
+# ---------------------------------------------------------------- Filing
 
 class Store:
     def __init__(self, root, dry_run=False):
@@ -254,7 +254,7 @@ class Store:
             self.state = json.loads(self.state_file.read_text())
 
     def save_pdf(self, data, date, company, sure):
-        """Zielpfad oder None bei Duplikat. Überschreibt nie."""
+        """Target path, or None for a duplicate. Never overwrites."""
         digest = hashlib.sha256(data).hexdigest()
         if digest in self.state["hashes"]:
             return None
@@ -275,7 +275,7 @@ class Store:
         return target
 
     def note(self, line):
-        """Eintrag in die Prüfliste."""
+        """Add an entry to the review list."""
         if self.dry_run:
             return
         path = self.root / "_pruefen" / "liste.md"
@@ -293,7 +293,7 @@ class Store:
 
 
 def _plain(value):
-    """Mail-Werte einzeilig und ohne Markdown-Zeichen für die Prüfliste."""
+    """Mail values on one line, without Markdown characters, for the review list."""
     return re.sub(r"[\[\]()<>`*_|!#\s]+", " ", str(value or "")).strip()[:120]
 
 
@@ -310,43 +310,43 @@ def _domain(header):
 
 
 def check_spam(msg, body="", folder="INBOX", trusted=()):
-    """('spam' | 'verdacht' | 'ok', Gründe). Nutzt nur die Mail, nie die PDF."""
+    """('spam' | 'suspect' | 'ok', reasons). Looks at the mail only, never the PDF."""
     hard, soft = [], []
-    # nur der oberste Header stammt vom eigenen Anbieter, weitere kann der Absender fälschen
+    # only the topmost header comes from your provider, the sender can forge further ones
     auth = str((msg.get_all("Authentication-Results") or [""])[0]).lower()
     sender = parseaddr(str(msg.get("From", "")))[1].lower()
-    # Vertraute Absender gehen immer durch, außer die Adresse ist nachweislich gefälscht
+    # trusted senders always pass, unless the address is provably forged
     if sender in {t.lower() for t in trusted} and "dmarc=fail" not in auth:
         return "ok", []
     if re.search(r"spam|junk", folder, re.I):
-        hard.append("liegt im Spam-Ordner")
+        hard.append("in the spam folder")
     if str(msg.get("X-Spam-Flag", "")).strip().upper().startswith("YES"):
-        hard.append("vom Anbieter als Spam markiert")
+        hard.append("marked as spam by the provider")
     gmx = str(msg.get("X-GMX-Antispam", "")).strip()
     if gmx and not gmx.startswith("0"):
-        hard.append("vom GMX-Spamfilter markiert")
+        hard.append("marked by the GMX spam filter")
     if "dmarc=fail" in auth:
-        hard.append("Absender gefälscht (DMARC fehlgeschlagen)")
+        hard.append("forged sender (DMARC failed)")
     elif "spf=fail" in auth or "dkim=fail" in auth:
-        soft.append("Absenderprüfung fehlgeschlagen")
+        soft.append("sender verification failed")
     names = [(part.get_filename() or "").lower() for part in msg.walk()]
     if any(n.endswith(DANGEROUS) for n in names):
-        soft.append("gefährlicher Anhangstyp")
+        soft.append("dangerous attachment type")
     reply = _domain(msg.get("Reply-To"))
     if reply and reply != _domain(msg.get("From")):
-        soft.append("Antwortadresse weicht ab")
+        soft.append("reply address differs")
     if PRESSURE.search(str(msg.get("Subject", "")) + " " + body):
-        soft.append("Drucksprache")
+        soft.append("pressure language")
     if hard or len(soft) >= 2:
         return "spam", hard + soft
-    return ("verdacht", soft) if soft else ("ok", [])
+    return ("suspect", soft) if soft else ("ok", [])
 
 
 def process_mail(raw, store, config=None, folder="INBOX"):
-    """Eine Mail auswerten. Gibt Meldungen zurück."""
+    """Process one mail. Returns messages."""
     msg = email.message_from_bytes(raw, policy=policy.default)
     subject = str(msg.get("Subject", ""))
-    # Diese Angaben dienen nur dazu, die Mail in der Prüfliste wiederzufinden
+    # only used to find the mail again from the review list
     try:
         received = f"{parsedate_to_datetime(str(msg['Date'])):%Y-%m-%d}"
     except (TypeError, ValueError):
@@ -369,43 +369,43 @@ def process_mail(raw, store, config=None, folder="INBOX"):
 
     spam, why = check_spam(msg, text_body, folder, (config or {}).get("vertraute_absender", ()))
     if spam == "spam":
-        # Anhänge werden weder geöffnet noch gespeichert, die Mail bleibt im Postfach
+        # attachments are neither opened nor saved, the mail stays in the mailbox
         if pdfs or about_invoice:
-            store.note(f"SPAM, nicht gespeichert · {about} · {', '.join(why)}")
+            store.note(f"SPAM, not saved · {about} · {', '.join(why)}")
             messages.append(f"SPAM    {_plain(subject)} ({', '.join(why)})")
         return messages
 
     for data in pdfs:
         result = read_pdf(data, config)
-        reasons = [f"Spam-Verdacht: {', '.join(why)}"] if spam == "verdacht" else []
+        reasons = [f"possible spam: {', '.join(why)}"] if spam == "suspect" else []
         if not result["text"].strip():
-            reasons.append("PDF nicht lesbar (geschützt oder defekt)")
-        elif result["verdict"] == "nein":
-            messages.append(f"ignoriert: PDF nicht als Rechnung erkannt: {_plain(subject) or '(ohne Betreff)'}")
+            reasons.append("PDF not readable (protected or broken)")
+        elif result["verdict"] == "no":
+            messages.append(f"ignored: PDF not recognised as an invoice: {_plain(subject) or '(no subject)'}")
             continue
-        elif result["verdict"] == "unsicher":
-            reasons.append("nicht sicher eine Rechnung")
+        elif result["verdict"] == "unsure":
+            reasons.append("not clearly an invoice")
         if result["date"] is None:
-            reasons.append("kein eindeutiges Rechnungsdatum")
+            reasons.append("no clear invoice date")
         if not result["sure"]:
-            reasons.append("Firmenname unsicher")
+            reasons.append("company name uncertain")
 
         target = store.save_pdf(data, result["date"], result["company"], not reasons)
         if target is None:
-            messages.append(f"Duplikat übersprungen: {_plain(subject)}")
+            messages.append(f"duplicate skipped: {_plain(subject)}")
             continue
         rel = target.relative_to(store.root)
         if reasons:
             store.note(f"`{rel}` · {about} · {', '.join(reasons)}")
-            messages.append(f"PRÜFEN  {rel} ({', '.join(reasons)})")
+            messages.append(f"REVIEW  {rel} ({', '.join(reasons)})")
         else:
             messages.append(f"OK      {rel}")
 
     if not pdfs and about_invoice:
-        store.note(f"ohne PDF · {about}")
-        messages.append(f"PRÜFEN  ohne PDF: {_plain(subject)}")
+        store.note(f"no PDF · {about}")
+        messages.append(f"REVIEW  no PDF: {_plain(subject)}")
     if not pdfs and not messages:
-        messages.append(f"ignoriert: keine PDF angehängt: {_plain(subject) or '(ohne Betreff)'}")
+        messages.append(f"ignored: no PDF attached: {_plain(subject) or '(no subject)'}")
     return messages
 
 
@@ -421,7 +421,7 @@ def _known(charset):
 
 def load_env(path):
     if not path.exists():
-        sys.exit(f"{path} fehlt. Vorlage: .env.example")
+        sys.exit(f"{path} is missing. Template: .env.example")
     env = {}
     for line in path.read_text(encoding="utf-8-sig").splitlines():
         if "=" in line and not line.lstrip().startswith("#"):
@@ -432,7 +432,7 @@ def load_env(path):
             env[key.strip()] = value
     missing = [k for k in ("IMAP_HOST", "IMAP_USER", "IMAP_PASSWORD") if not env.get(k)]
     if missing:
-        sys.exit(f"In .env fehlt: {', '.join(missing)}")
+        sys.exit(f"Missing in .env: {', '.join(missing)}")
     return env
 
 
@@ -446,16 +446,16 @@ def connect(env):
         else:
             conn.authenticate("PLAIN", lambda _: f"\0{user}\0{password}".encode())
     except imaplib.IMAP4.error:
-        sys.exit("Anmeldung abgelehnt. Prüfe: IMAP bei GMX eingeschaltet "
-                 "(E-Mail-Einstellungen > POP3/IMAP)? Adresse und Passwort in .env richtig?")
+        sys.exit("Login rejected. Check: is IMAP enabled at your provider (GMX: e-mail settings "
+                 "> POP3/IMAP)? Are address and password in .env correct?")
     return conn
 
 
 def run(conn, store, folders, limit, config):
     for folder in folders:
-        status, _ = conn.select(f'"{folder}"', readonly=True)  # readonly: nichts verändern
+        status, _ = conn.select(f'"{folder}"', readonly=True)  # readonly: change nothing
         if status != "OK":
-            print(f"Ordner nicht gefunden: {folder}")
+            print(f"Folder not found: {folder}")
             continue
         validity = (conn.response("UIDVALIDITY")[1] or [b"0"])[0]
         validity = (validity or b"0").decode()
@@ -465,31 +465,31 @@ def run(conn, store, folders, limit, config):
         if limit:
             todo = todo[-limit:]
         if todo:
-            print(f"{dt.datetime.now():%Y-%m-%d %H:%M} {folder}: {len(todo)} neue Mails")
+            print(f"{dt.datetime.now():%Y-%m-%d %H:%M} {folder}: {len(todo)} new mails")
         for i, uid in enumerate(todo, 1):
             try:
-                _, fetched = conn.uid("FETCH", uid, "(BODY.PEEK[])")  # PEEK: bleibt ungelesen
+                _, fetched = conn.uid("FETCH", uid, "(BODY.PEEK[])")  # PEEK: stays unread
                 raw = next(item[1] for item in fetched if isinstance(item, tuple))
                 for message in process_mail(raw, store, config, folder):
                     print(f"  {message}")
                 store.mark(f"{folder}:{validity}:{uid.decode()}")
             except (imaplib.IMAP4.abort, OSError):
                 raise
-            except Exception as error:  # eine kaputte Mail stoppt nicht den Lauf
-                print(f"  FEHLER bei Mail {uid.decode()}: {type(error).__name__}: {error}")
+            except Exception as error:  # one broken mail does not stop the run
+                print(f"  ERROR in mail {uid.decode()}: {type(error).__name__}: {error}")
             if i % 50 == 0:
                 print(f"  … {i}/{len(todo)}")
 
 
 def check(conn, folders, limit=None, dry_run=False):
-    """Ein Durchgang. Gibt False zurück, wenn gerade schon einer läuft."""
-    with open(BASE / ".lock", "w") as lock:  # Hintergrund und Handstart nie gleichzeitig
+    """One pass. Returns False if another pass is already running."""
+    with open(BASE / ".lock", "w") as lock:  # background and manual runs never overlap
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return False
-        # optional: {"vertraute_absender": ["a@b.de"], "eigene_namen": ["Meine Firma"],
-        #            "aliase": {"domain.de": "Firmenname"}}
+        # optional: {"vertraute_absender": ["a@b.de"], "eigene_namen": ["My Company"],
+        #            "aliase": {"domain.com": "Company Name"}}
         config_file = BASE / "firmen.json"
         config = json.loads(config_file.read_text()) if config_file.exists() else {}
         run(conn, Store(BASE / "Rechnungen", dry_run), folders, limit, config)
@@ -497,62 +497,62 @@ def check(conn, folders, limit=None, dry_run=False):
 
 
 def wait_for_mail(conn, seconds=300):
-    """IMAP IDLE: blockiert, bis der Server eine neue Mail meldet (True) oder die Zeit um ist."""
+    """IMAP IDLE: block until the server reports a new mail (True) or the time is up."""
     tag = conn._new_tag()
     conn.send(tag + b" IDLE\r\n")
     if not conn.readline().startswith(b"+"):
-        raise imaplib.IMAP4.abort("Server lehnt IDLE ab")
+        raise imaplib.IMAP4.abort("server rejected IDLE")
     conn.sock.settimeout(seconds)
     try:
         while line := conn.readline():
             if line.rstrip().endswith(b"EXISTS"):
                 return True
-        raise imaplib.IMAP4.abort("Verbindung getrennt")
+        raise imaplib.IMAP4.abort("connection closed")
     except TimeoutError:
         return False
 
 
 def watch(env, folder):
-    """Dauerbetrieb: prüfen, auf Meldung warten, neu verbinden."""
+    """Run forever: check, wait for a notification, reconnect."""
     while True:
         conn = None
         try:
             conn = connect(env)
             check(conn, [folder])
-            check(conn, [folder])  # was während des ersten Durchgangs ankam
+            check(conn, [folder])  # anything that arrived during the first pass
             wait_for_mail(conn)
         except (imaplib.IMAP4.error, OSError) as error:
-            print(f"{dt.datetime.now():%Y-%m-%d %H:%M} Verbindung: {error}; neuer Versuch in 30 s")
+            print(f"{dt.datetime.now():%Y-%m-%d %H:%M} connection: {error}; retrying in 30 s")
             time.sleep(30)
         finally:
             if conn:
                 try:
-                    conn.shutdown()  # nach Zeitablauf ist die Verbindung nicht mehr nutzbar
+                    conn.shutdown()  # after a timeout the connection is unusable
                 except OSError:
                     pass
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Rechnungen aus dem Postfach sortieren")
-    parser.add_argument("--dry-run", action="store_true", help="nur anzeigen, nichts speichern")
-    parser.add_argument("--limit", type=int, help="nur die neuesten N neuen Mails")
-    parser.add_argument("--folder", action="append", help="IMAP-Ordner (Standard: INBOX)")
-    parser.add_argument("--watch", action="store_true", help="dauerhaft auf neue Mails warten")
+    parser = argparse.ArgumentParser(description="Sort invoices from a mailbox")
+    parser.add_argument("--dry-run", action="store_true", help="show only, save nothing")
+    parser.add_argument("--limit", type=int, help="only the newest N new mails")
+    parser.add_argument("--folder", action="append", help="IMAP folder (default: INBOX)")
+    parser.add_argument("--watch", action="store_true", help="keep waiting for new mails")
     args = parser.parse_args()
     if args.watch and (args.dry_run or args.limit):
-        parser.error("--watch geht nicht mit --dry-run oder --limit")
+        parser.error("--watch cannot be combined with --dry-run or --limit")
 
     env = load_env(BASE / ".env")
     missing = [tool for tool in ("pdftotext", "pdftoppm", "tesseract") if not shutil.which(tool)]
     if missing:
-        sys.exit(f"Fehlt: {', '.join(missing)} (brew install poppler tesseract tesseract-lang)")
+        sys.exit(f"Missing: {', '.join(missing)} (brew install poppler tesseract tesseract-lang)")
     folders = args.folder or ["INBOX"]
     if args.watch:
         watch(env, folders[0])
     conn = connect(env)
     try:
         if not check(conn, folders, args.limit, args.dry_run):
-            sys.exit("Es läuft schon ein Durchgang, bitte kurz warten.")
+            sys.exit("Another run is in progress, please wait a moment.")
     finally:
         conn.logout()
 
